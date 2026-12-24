@@ -1,0 +1,38 @@
+
+    
+  
+name: Sync BBM release to Supabase
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  sync-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate release and locate APK
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          EVENT="$GITHUB_EVENT_PATH"
+          TAG="$(jq -r '.release.tag_name // empty' "$EVENT")"
+          BODY="$(jq -r '.release.body // ""' "$EVENT")"
+          VERSION="${TAG#v}"
+
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: $TAG" >&2
+            exit 1
+          fi
+
+          APK_NAME="BBM-Classic-${VERSION}.apk"
+          DOWNLOAD_URL="$(jq -r --arg name "$APK_NAME" '[.release.assets[]? | select(.name == $name) | .browser_download_url] | first // empty' "$EVENT")"
+          if [[ -z "$DOWNLOAD_URL" ]]; then
+            echo "Release asset $APK_NAME was not found. Supabase was not changed." >&2
+            exit 1
+          fi
+
