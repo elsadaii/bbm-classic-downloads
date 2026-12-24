@@ -1,6 +1,3 @@
-
-    
-  
 name: Sync BBM release to Supabase
 
 on:
@@ -36,3 +33,55 @@ jobs:
             exit 1
           fi
 
+          BUILD_NUMBER="$(printf '%s\n' "$BODY" | grep -oiE 'build([ _-]*number)?[[:space:]#:=]+[0-9]+' | head -n 1 | grep -oE '[0-9]+' | tail -n 1 || true)"
+          if [[ ! "$BUILD_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "Release description must include a line such as: Build number: 1000052" >&2
+            exit 1
+          fi
+
+          {
+            echo "version=$VERSION"
+            echo "build_number=$BUILD_NUMBER"
+            echo "download_url=$DOWNLOAD_URL"
+          } >> "$GITHUB_OUTPUT"
+          echo "Validated BBM $VERSION build $BUILD_NUMBER."
+
+      - name: Update Supabase release row
+        env:
+          SUPABASE_URL: https://rkinfabntwdfnvfygqon.supabase.co
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          APP_VERSION: ${{ steps.release.outputs.version }}
+          BUILD_NUMBER: ${{ steps.release.outputs.build_number }}
+          DOWNLOAD_URL: ${{ steps.release.outputs.download_url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${SUPABASE_SECRET_KEY:-}" ]]; then
+            echo "Missing Actions secret SUPABASE_SECRET_KEY." >&2
+            exit 1
+          fi
+
+          PAYLOAD="$(jq -n \
+            --arg version "$APP_VERSION" \
+            --argjson build_number "$BUILD_NUMBER" \
+            --arg download_url "$DOWNLOAD_URL" \
+            --arg release_notes "$(jq -r '.release.body // ""' "$GITHUB_EVENT_PATH")" \
+            '{version:$version, build_number:$build_number, download_url:$download_url, release_notes:$release_notes}')"
+
+          RESPONSE="$(curl --fail-with-body --silent --show-error \
+            --request PATCH \
+            --url "$SUPABASE_URL/rest/v1/bbm_app_releases?id=eq.true" \
+            --header "apikey: $SUPABASE_SECRET_KEY" \
+            --header "Content-Type: application/json" \
+            --header "Prefer: return=representation" \
+            --data "$PAYLOAD")"
+
+          UPDATED_COUNT="$(printf '%s' "$RESPONSE" | jq 'length')"
+          if [[ "$UPDATED_COUNT" != "1" ]]; then
+            echo "Expected to update exactly one release row, got $UPDATED_COUNT." >&2
+            echo "$RESPONSE" >&2
+            exit 1
+          fi
+
+          echo "Supabase release row updated:"
+          printf '%s' "$RESPONSE" | jq '.[0] | {version, build_number, download_url}'
